@@ -17,7 +17,7 @@ Evaluation script for the CIFAR-10 cascade system.
     n_incorrect   — number of incorrectly classified samples by MS
     N             — total test set size
 
-CodeCarbon is tracked per stage (--codecarbon flag)
+CodeCarbon is tracked per stage (--codecarbon flag) at evaluation
 
 """
 

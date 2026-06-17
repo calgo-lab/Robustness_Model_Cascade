@@ -9,7 +9,7 @@ import torch.optim as optim
 from torch.utils.data import DataLoader
 
 from src.models_cifar100 import SmallCNN, get_resnet18
-from gatekeeper_loss import GatekeeperLoss
+from src.gatekeeper_loss import GatekeeperLoss
 
 try:
     import wandb

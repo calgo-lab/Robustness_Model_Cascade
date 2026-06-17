@@ -24,7 +24,6 @@ except ImportError:  # pragma: no cover - optional dependency
 
 # ─────────────────────────────────────────────
 # STAGE 1a — Train MS (SmallCNN)
-# Adam + StepLR — works well for small CNNs
 # ─────────────────────────────────────────────
 
 def _log_wandb(wandb_run: Any, data: dict[str, float], step: Optional[int] = None) -> None:
@@ -73,7 +72,6 @@ def train_small_model(model: nn.Module,
                       wandb_run: Any = None) -> nn.Module:
     """
     Trains SmallCNN (MS) with Adam + StepLR.
-    Target: ~72-75% on CIFAR-10.
 
     Args:
         model        : SmallCNN
@@ -126,13 +124,12 @@ def train_small_model(model: nn.Module,
 # ─────────────────────────────────────────────
 # STAGE 1b — Train ML (ResNet-18)
 # SGD + CosineAnnealingLR — standard recipe
-# Target: 93%+ on CIFAR-10
 # ─────────────────────────────────────────────
 
 def train_large_model(model: nn.Module,
                       train_loader: DataLoader,
                       val_loader: DataLoader,
-                      epochs: int = 100,
+                      epochs: int = 200,
                       lr: float = 0.1,
                       device: str ="cuda" if torch.cuda.is_available() else "cpu",
                       wandb_run: Any = None) -> nn.Module:
@@ -144,7 +141,7 @@ def train_large_model(model: nn.Module,
         model        : ResNet-18
         train_loader : augmented training DataLoader
         val_loader   : clean validation DataLoader
-        epochs       : 100 epochs for full convergence
+        epochs       : 200 epochs for full convergence
         lr           : 0.1 starting lr for SGD (standard for ResNets)
         device       : 'cpu' or 'cuda'
     """

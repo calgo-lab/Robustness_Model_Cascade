@@ -1,20 +1,172 @@
+import csv
+import random
+import logging
+import re
+import pickle
+import argparse
+from pathlib import Path
+
+import numpy as np
 import torch
 import torch.nn.functional as F
-import numpy as np
-import argparse
-import os
-import pickle
-from pathlib import Path
 from torch.utils.data import DataLoader
 import torchvision
 import torchvision.transforms as transforms
 
-from models_cifar100 import SmallCNN, get_resnet18
+from src.models import SmallCNN, get_resnet18
 
 try:
     import wandb
-except ImportError:  # pragma: no cover - optional dependency
+except ImportError:
     wandb = None
+
+try:
+    from codecarbon import EmissionsTracker
+except ImportError:
+    EmissionsTracker = None
+
+
+_GPU_POWER_PATTERN = re.compile(r"Total GPU Power\s*:\s*([0-9.]+)\s*W")
+log = logging.getLogger(__name__)
+
+
+# ─────────────────────────────────────────────────────────────────────────────
+# HELPERS
+# ─────────────────────────────────────────────────────────────────────────────
+
+def _sanitize_stage_name(name: str) -> str:
+    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "stage"
+
+
+def _set_deterministic_run(seed: int) -> None:
+    random.seed(seed)
+    np.random.seed(seed)
+    torch.manual_seed(seed)
+    if torch.cuda.is_available():
+        torch.cuda.manual_seed_all(seed)
+    if hasattr(torch.backends, "cudnn"):
+        torch.backends.cudnn.deterministic = True
+        torch.backends.cudnn.benchmark = False
+    try:
+        torch.use_deterministic_algorithms(True)
+    except Exception as exc:
+        # W3 FIX: log instead of silently swallowing
+        log.warning("torch.use_deterministic_algorithms(True) unavailable: %s", exc)
+
+
+class _CodeCarbonPowerCapture(logging.Handler):
+    def __init__(self) -> None:
+        super().__init__(level=logging.INFO)
+        self.gpu_powers: list[float] = []
+
+    def emit(self, record: logging.LogRecord) -> None:
+        m = _GPU_POWER_PATTERN.search(record.getMessage())
+        if m:
+            self.gpu_powers.append(float(m.group(1)))
+
+
+def _read_codecarbon_summary(csv_path: Path) -> dict[str, float]:
+    if not csv_path.exists():
+        return {}
+    with csv_path.open("r", encoding="utf-8", newline="") as fh:
+        rows = list(csv.DictReader(fh))
+    if not rows:
+        return {}
+    row = rows[-1]
+    def _f(k):
+        try:
+            return float(row.get(k, 0.0) or 0.0)
+        except (TypeError, ValueError):
+            return 0.0
+    return {
+        "Total Energy (kWh)": _f("energy_consumed"),
+        "Total CO2 (g)":      _f("emissions") * 1000.0,
+        "GPU Avg Power (W)":  _f("gpu_power"),
+        "CPU Avg Power (W)":  _f("cpu_power"),
+        "CO2 Rate (g/s)":     _f("emissions_rate") * 1000.0,
+        "Est. Runtime (min)": _f("duration") / 60.0,
+    }
+
+
+def _start_codecarbon_tracker(enabled, output_dir, project_name, output_file):
+    if not enabled or EmissionsTracker is None:
+        return None
+    Path(output_dir).mkdir(parents=True, exist_ok=True)
+    t = EmissionsTracker(
+        project_name=project_name,
+        output_dir=output_dir,
+        output_file=output_file,
+        save_to_file=True,
+        save_to_api=False,
+        save_to_logger=False,
+    )
+    t.start()
+    return t
+
+
+def _stop_codecarbon_tracker(tracker, wandb_run, metric_prefix, output_path):
+    if tracker is None:
+        return None
+    emissions_kg = tracker.stop()
+    metrics = _read_codecarbon_summary(output_path) or {}
+    metrics.setdefault("Total CO2 (g)",      float(emissions_kg) * 1000.0)
+    metrics.setdefault("Total Energy (kWh)", 0.0)
+    metrics.setdefault("GPU Avg Power (W)",  0.0)
+    metrics.setdefault("CPU Avg Power (W)",  0.0)
+    metrics.setdefault("CO2 Rate (g/s)",     0.0)
+    metrics.setdefault("Est. Runtime (min)", 0.0)
+    print(
+        f"[{metric_prefix}] CodeCarbon: "
+        f"energy={metrics['Total Energy (kWh)']:.6f} kWh | "
+        f"co2={metrics['Total CO2 (g)']:.4f} g | "
+        f"gpu_avg={metrics['GPU Avg Power (W)']:.1f} W | "
+        f"cpu_avg={metrics['CPU Avg Power (W)']:.1f} W"
+    )
+    if wandb_run is not None:
+        wandb_run.log({
+            f"codecarbon/{metric_prefix}/total_energy_kwh": metrics["Total Energy (kWh)"],
+            f"codecarbon/{metric_prefix}/total_co2_g":      metrics["Total CO2 (g)"],
+            f"codecarbon/{metric_prefix}/gpu_avg_power_w":  metrics["GPU Avg Power (W)"],
+            f"codecarbon/{metric_prefix}/cpu_avg_power_w":  metrics["CPU Avg Power (W)"],
+            f"codecarbon/{metric_prefix}/co2_rate_g_per_s": metrics["CO2 Rate (g/s)"],
+            f"codecarbon/{metric_prefix}/est_runtime_min":  metrics["Est. Runtime (min)"],
+        })
+        for k, v in metrics.items():
+            wandb_run.summary[
+                f"codecarbon/{metric_prefix}/{_sanitize_stage_name(k).lower()}"
+            ] = float(v)
+    return metrics
+
+
+def _run_tracked_stage(stage_name, enabled, output_dir, project_name,
+                       wandb_run, stage_fn):
+    output_file = f"{_sanitize_stage_name(stage_name)}.csv"
+    output_path = Path(output_dir) / output_file
+    tracker = _start_codecarbon_tracker(enabled, output_dir, project_name, output_file)
+    capture = _CodeCarbonPowerCapture()
+    cc_log  = logging.getLogger("codecarbon")
+    prev    = cc_log.level
+    cc_log.setLevel(logging.INFO)
+    cc_log.addHandler(capture)
+    stage_error = result = None
+    try:
+        result = stage_fn()
+    except Exception as exc:
+        stage_error = exc
+    finally:
+        cc_log.removeHandler(capture)
+        cc_log.setLevel(prev)
+        metrics = _stop_codecarbon_tracker(tracker, wandb_run, stage_name, output_path)
+    if stage_error is not None:
+        raise stage_error
+    if metrics is None:
+        metrics = {}
+    metrics["Stage"] = stage_name
+    metrics["GPU Max Power (W)"] = (
+        max(capture.gpu_powers) if capture.gpu_powers
+        else metrics.get("GPU Avg Power (W)", 0.0)
+    )
+    return result, metrics
 
 
 # ─────────────────────────────────────────────

@@ -1,6 +1,4 @@
 """
-evaluate_cifar10.py
-=====================
 Evaluation script for the CIFAR-10 cascade system.
 
     casc_acc      — cascade accuracy at the operating alpha threshold
@@ -73,7 +71,6 @@ def _set_deterministic_run(seed: int) -> None:
     try:
         torch.use_deterministic_algorithms(True)
     except Exception as exc:
-        # W3 FIX: log instead of silently swallowing
         log.warning("torch.use_deterministic_algorithms(True) unavailable: %s", exc)
 
 
@@ -261,7 +258,7 @@ def compute_distributional_overlap(correct_confs, incorrect_confs, n_grid=1000):
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# FIX #2 + FIX #3: single forward pass, reuse preds_l
+# Deferral performance
 # ─────────────────────────────────────────────────────────────────────────────
 
 def compute_deferral_performance(model_s, precomputed_preds_l, precomputed_labels,
@@ -384,9 +381,6 @@ def compute_missing_metrics(stage_key,
     baseline_acc_s  : acc_s of the baseline config
     baseline_gain_pct : gain_% of the baseline config
     
-    FIX #5: uses sorted_taus for operating-point lookup (not grid index).
-    FIX #4: baseline Δacc_s and Δgain are forced to 0.0 explicitly.
-    FIX #6: defer% stored as fraction (0–1) everywhere.
     """
     N           = len(correct_confs) + len(incorrect_confs)
     n_correct   = int(len(correct_confs))
@@ -394,23 +388,21 @@ def compute_missing_metrics(stage_key,
 
     # ── Operating point ───────────────────────────────────────────────────────
     if stage_key == "baseline":
-        # W1 FIX: baseline op is r=0 (no deferral); cascade acc = acc_s
-        # This is deterministic and meaningful.
         op_idx   = 0
         tau      = float(sorted_taus[op_idx])
         casc_acc = acc_s          # no deferral → cascade acc equals standalone acc_s
         defer_fraction = 0.0      # no deferral
     else:
-        # FIX #5: look up by tau VALUE in sorted_taus (not by grid index)
+        # look up by tau VALUE in sorted_taus (not by grid index)
         tau    = float(stage_key)
         op_idx = int(np.argmin(np.abs(sorted_taus - tau)))
         casc_acc       = float(accs_real[op_idx])
-        defer_fraction = float(deferral_ratios[op_idx])   # FIX #6: store as 0–1 fraction
+        defer_fraction = float(deferral_ratios[op_idx])  
 
     # ── gain_% ────────────────────────────────────────────────────────────────
     gain_pct = (casc_acc - acc_s) / acc_s * 100.0 if acc_s > 0 else 0.0
 
-    # ── FIX #4: delta metrics — baseline always 0.0 ───────────────────────────
+    # ── delta metrics — baseline ───────────────────────────
     if stage_key == "baseline":
         delta_acc_s = 0.0
         delta_gain  = 0.0
@@ -427,9 +419,9 @@ def compute_missing_metrics(stage_key,
 
     return {
         "casc_acc":    round(casc_acc,        6),
-        "acc_casc":    round(casc_acc,        6),   # alias for CSV compatibility
+        "acc_casc":    round(casc_acc,        6),   
         "gain_%":      round(gain_pct,        4),
-        "defer%":      round(defer_fraction,  6),   # FIX #6: fraction 0–1
+        "defer%":      round(defer_fraction,  6),   #  fraction 0–1
         "Δacc_s":      round(delta_acc_s,     6),
         "Δgain":       round(delta_gain,      4),
         "mFP-MS":      round(mfp_ms,          6),
@@ -441,7 +433,7 @@ def compute_missing_metrics(stage_key,
 
 
 # ─────────────────────────────────────────────────────────────────────────────
-# FIX #7 + FIX #8: cascade stage evaluation — clean signature, consistent return
+# cascade stage evaluation 
 # ─────────────────────────────────────────────────────────────────────────────
 
 def evaluate_cascade_stage(model_l,
@@ -459,10 +451,10 @@ def evaluate_cascade_stage(model_l,
                            codecarbon_project_name="Robustness_Cascade"):
     """
     
-    FIX #7: returns (stage_name, results, cc_metrics) — consistent 3-tuple.
-    FIX #8: no unused model_s_pretrained argument; loads checkpoint directly.
-    FIX #2: model_s runs the dataset exactly once (inside _tracked_inference).
-    FIX #3: precomputed_preds_l / precomputed_labels reused; model_l never runs here.
+    returns (stage_name, results, cc_metrics) — consistent 3-tuple.
+    no unused model_s_pretrained argument; loads checkpoint directly.
+    model_s runs the dataset exactly once (inside _tracked_inference).
+    precomputed_preds_l / precomputed_labels reused; model_l never runs here.
     """
     if stage_key == "baseline":
         stage_name   = "MS"
@@ -482,8 +474,8 @@ def evaluate_cascade_stage(model_l,
     def _tracked_inference():
         return compute_deferral_performance(
             model_s,
-            precomputed_preds_l,   # FIX #3
-            precomputed_labels,    # FIX #3
+            precomputed_preds_l,   
+            precomputed_labels,   
             val_loader,
             device=device,
         )
@@ -499,9 +491,9 @@ def evaluate_cascade_stage(model_l,
 
     (deferral_ratios, sorted_taus, accs_real, accs_rand, accs_ideal,
      s_d, acc_s, acc_l,
-     correct_confs, incorrect_confs) = tracked_payload   # FIX #2: confs from same pass
+     correct_confs, incorrect_confs) = tracked_payload   # confs from same pass
 
-    # ── s_o: KDE — intentionally outside tracked scope ( #1 not fixed) ────
+    # ── s_o: KDE — intentionally outside tracked scope ────
     s_o, dens_c, dens_i, grid = compute_distributional_overlap(
         correct_confs, incorrect_confs)
 
@@ -514,7 +506,7 @@ def evaluate_cascade_stage(model_l,
         correct_confs   = correct_confs,
         incorrect_confs = incorrect_confs,
         deferral_ratios = deferral_ratios,
-        sorted_taus     = sorted_taus,     # FIX #5
+        sorted_taus     = sorted_taus,     
         accs_real       = accs_real,
         acc_s           = float(acc_s),
         baseline_acc_s  = _base_acc_s,
@@ -526,12 +518,12 @@ def evaluate_cascade_stage(model_l,
         "correct_confs": correct_confs, "incorrect_confs": incorrect_confs,
         "dens_c": dens_c, "dens_i": dens_i, "grid": grid,
         "deferral_ratios": deferral_ratios,
-        "sorted_taus":     sorted_taus,    # FIX #5: stored for reproducibility
+        "sorted_taus":     sorted_taus,    
         "accs_real": accs_real, "accs_rand": accs_rand, "accs_ideal": accs_ideal,
         **missing,
     }
 
-    # FIX #6: defer% is a fraction; console shows percentage for readability
+    
     print(f"  {stage_name} → s_o:{s_o:.4f} | s_d:{s_d:.4f} | acc_s:{acc_s:.4f} | "
           f"casc_acc:{missing['casc_acc']:.4f} | gain:{missing['gain_%']:.2f}% | "
           f"defer:{missing['defer%']*100:.2f}% | mFP-MS:{missing['mFP-MS']:.4f}")
@@ -544,7 +536,7 @@ def evaluate_cascade_stage(model_l,
             f"eval/{wandb_prefix}/acc_l":          float(acc_l),
             f"eval/{wandb_prefix}/casc_acc":       missing["casc_acc"],
             f"eval/{wandb_prefix}/gain_pct":       missing["gain_%"],
-            f"eval/{wandb_prefix}/defer_fraction": missing["defer%"],   # FIX #6: fraction
+            f"eval/{wandb_prefix}/defer_fraction": missing["defer%"],   
             f"eval/{wandb_prefix}/delta_acc_s":    missing["Δacc_s"],
             f"eval/{wandb_prefix}/delta_gain":     missing["Δgain"],
             f"eval/{wandb_prefix}/mfp_ms":         missing["mFP-MS"],
@@ -553,7 +545,7 @@ def evaluate_cascade_stage(model_l,
             f"eval/{wandb_prefix}/n_incorrect":    missing["n_incorrect"],
         })
 
-    return stage_name, results, cc_metrics   # FIX #7: consistent 3-tuple
+    return stage_name, results, cc_metrics   
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -609,7 +601,7 @@ if __name__ == "__main__":
     results: dict              = {}
     stage_metrics_by_name: dict = {}
 
-    # ── FIX #3: ML stage — collect model_l predictions ONCE ──────────────────
+    # ── ML stage — collect model_l predictions ──────────────────
     ml_payload, ml_metrics = _run_tracked_stage(
         "ML", codecarbon_enabled,
         args.codecarbon_output_dir, args.codecarbon_project_name, wandb_run,
@@ -625,7 +617,7 @@ if __name__ == "__main__":
         model_l, precomputed_preds_l, precomputed_labels,
         val_loader, "baseline",
         num_classes=10, device=device, wandb_run=wandb_run,
-        baseline_acc_s=None,      # FIX #4: self-reference → forces Δ = 0.0
+        baseline_acc_s=None,      #  self-reference → forces Δ = 0.0
         baseline_gain_pct=None,
         codecarbon_enabled=codecarbon_enabled,
         codecarbon_output_dir=args.codecarbon_output_dir,
@@ -634,13 +626,13 @@ if __name__ == "__main__":
     results["baseline"]           = ms_results
     stage_metrics_by_name[ms_name] = ms_metrics
 
-    # FIX #4: store true baseline references for alpha delta computation
+    # store true baseline references for alpha delta computation
     _base_acc_s  = ms_results["acc_s"]
     _base_gain   = ms_results["gain_%"]
 
     # ── Alpha stages ──────────────────────────────────────────────────────────
     for alpha in alphas:
-        # FIX #7: consistent 3-tuple unpack; no lambda wrapping needed
+        # consistent 3-tuple unpack; no lambda wrapping needed
         a_name, a_results, a_metrics = evaluate_cascade_stage(
             model_l, precomputed_preds_l, precomputed_labels,
             val_loader, alpha,
@@ -687,7 +679,7 @@ if __name__ == "__main__":
 
         full_table = wandb.Table(columns=[
             "key", "s_o", "s_d", "acc_s", "acc_l",
-            "casc_acc", "gain_%", "defer_fraction",   # FIX #6: renamed column
+            "casc_acc", "gain_%", "defer_fraction",  
             "Δacc_s", "Δgain", "mFP-MS", "mFP-Casc",
             "n_correct", "n_incorrect", "N",
         ])
@@ -731,7 +723,7 @@ if __name__ == "__main__":
     print("─" * 100)
     for key in ["baseline"] + alphas:
         r = results[key]
-        # FIX #6: multiply by 100 here only for display
+        #   multiply by 100 here only for display
         print(f"{str(key):<12} {r['s_o']:>7.4f} {r['s_d']:>7.4f} {r['acc_s']:>7.4f} "
               f"{r['casc_acc']:>9.4f} {r['gain_%']:>7.2f} {r['defer%']*100:>8.2f} "
               f"{r['Δacc_s']:>8.4f} {r['Δgain']:>8.2f} "

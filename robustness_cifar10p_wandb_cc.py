@@ -9,7 +9,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from src.models import SmallCNN, get_resnet18
-from src.utils import log_wandb, parse_alpha_values, start_codecarbon_tracker, stop_codecarbon_tracker
+from src.utils import log_wandb, parse_alpha_values, run_tracked_stage
 
 try:
     import wandb
@@ -283,7 +283,10 @@ def run_cifar10p_evaluation(
     num_classes=10,
     device=None,
     output_dir=".",
-    wandb_run: Any = None
+    wandb_run: Any = None,
+    codecarbon_enabled: bool = False,
+    codecarbon_output_dir: str = "codecarbon",
+    codecarbon_project_name: str = "Robustness_Cascade",
 ):
     """
     Runs CIFAR-10-P evaluation for:
@@ -355,16 +358,15 @@ def run_cifar10p_evaluation(
             model_s.load_state_dict(torch.load(ckpts[key], map_location=device))
             model_s.eval()
 
-            # Compute flip rates / metrics
-            (
-                pfr_ms,
-                dfr,
-                pfr_cascade,
-                acc_ms,
-                acc_cascade,
-                defer_rates,
-            ) = compute_flip_rates(
-                model_s, model_l, loaders, tau=tau, device=device
+            # Compute flip rates / metrics — tracked scope: model forward passes only
+            stage_label = f"flip_rates_{pert}_{key}"
+            (pfr_ms, dfr, pfr_cascade, acc_ms, acc_cascade, defer_rates), _ = run_tracked_stage(
+                stage_label,
+                codecarbon_enabled,
+                codecarbon_output_dir,
+                codecarbon_project_name,
+                wandb_run,
+                lambda: compute_flip_rates(model_s, model_l, loaders, tau=tau, device=device),
             )
 
             # Aggregate
@@ -533,11 +535,7 @@ if __name__ == "__main__":
             )
 
     codecarbon_output_dir = args.codecarbon_output_dir or os.path.join(output_dir, "codecarbon")
-    tracker = start_codecarbon_tracker(
-        enabled=args.codecarbon,
-        output_dir=codecarbon_output_dir,
-        project_name="cifar10p_robustness",
-    )
+    codecarbon_enabled = args.codecarbon and (EmissionsTracker is not None)
 
     try:
         p_results = run_cifar10p_evaluation(
@@ -549,6 +547,9 @@ if __name__ == "__main__":
             device=device,
             output_dir=output_dir,
             wandb_run=wandb_run,
+            codecarbon_enabled=codecarbon_enabled,
+            codecarbon_output_dir=codecarbon_output_dir,
+            codecarbon_project_name="cifar10p_robustness",
         )
 
         save_tag = perturbations[0] if perturbations else "results"
@@ -562,6 +563,5 @@ if __name__ == "__main__":
             wandb_run.summary["cifar10p/final_results_file"] = final_name
         print("[INFO] Done.")
     finally:
-        stop_codecarbon_tracker(tracker, wandb_run, "cifar10p")
         if wandb_run is not None:
             wandb.finish()

@@ -435,7 +435,11 @@ def load_cifar100c(corruption, severity, data_dir="./data/CIFAR-100-C"):
 
 def evaluate_corruption(model_s, model_l, corruption,
                          severity, data_dir, device="cpu",
-                         tau_values: Optional[list[float]] = None):
+                         tau_values: Optional[list[float]] = None,
+                         codecarbon_enabled: bool = False,
+                         codecarbon_output_dir: str = "codecarbon",
+                         codecarbon_project_name: str = "Robustness_Cascade",
+                         wandb_run=None):
     """
     Returns s_o, s_d, acc_s, cascade_acc, cascade_deferral, cascade_gain_pct
     for a given corruption + severity.
@@ -448,8 +452,15 @@ def evaluate_corruption(model_s, model_l, corruption,
     s_o, _, _, _ = compute_distributional_overlap(
         correct_confs, incorrect_confs)
 
-    deferral_ratios, accs_real, _, _, s_d, acc_s, _ = compute_deferral_performance(
-        model_s, model_l, loader, device=device)
+    stage_label = f"deferral_{corruption}_sev{severity}"
+    (deferral_ratios, accs_real, _, _, s_d, acc_s, _), _ = run_tracked_stage(
+        stage_label,
+        codecarbon_enabled,
+        codecarbon_output_dir,
+        codecarbon_project_name,
+        wandb_run,
+        lambda: compute_deferral_performance(model_s, model_l, loader, device=device),
+    )
 
     cascade_acc, cascade_deferral_ratio, cascade_gain_pct = _cascade_summary_from_deferral(
         deferral_ratios, accs_real, acc_s)
@@ -468,7 +479,11 @@ def evaluate_corruption(model_s, model_l, corruption,
 
 def run_robustness_evaluation(alphas, data_dir="./data/CIFAR-100-C",
                                num_classes=100, device="cpu",
-                               tau_values: Optional[list[float]] = None):
+                               tau_values: Optional[list[float]] = None,
+                               codecarbon_enabled: bool = False,
+                               codecarbon_output_dir: str = "codecarbon",
+                               codecarbon_project_name: str = "Robustness_Cascade",
+                               wandb_run=None):
     """
     Runs the full robustness evaluation:
       - For each alpha (+ baseline)
@@ -514,7 +529,12 @@ def run_robustness_evaluation(alphas, data_dir="./data/CIFAR-100-C",
                 s_o, s_d, acc_s, cascade_acc, cascade_deferral, cascade_gain_pct, tau_curve = evaluate_corruption(
                     model_s, model_l, corruption,
                     severity, data_dir, device,
-                    tau_values=tau_values)
+                    tau_values=tau_values,
+                    codecarbon_enabled=codecarbon_enabled,
+                    codecarbon_output_dir=codecarbon_output_dir,
+                    codecarbon_project_name=codecarbon_project_name,
+                    wandb_run=wandb_run,
+                )
 
                 rob_results[key][corruption][severity] = {
                     "s_o":   s_o,
@@ -685,16 +705,13 @@ if __name__ == "__main__":
     # Plots and results evaluation
 
     try:
-        rob_results, cc = run_tracked_stage(
-            "robustness_evaluation",
-            codecarbon_enabled,
-            args.codecarbon_output_dir,
-            args.codecarbon_project_name,
-            wandb_run,
-            lambda: run_robustness_evaluation(alphas, data_dir=args.data_dir, device=device, tau_values=tau_values),
+        rob_results = run_robustness_evaluation(
+            alphas, data_dir=args.data_dir, device=device, tau_values=tau_values,
+            codecarbon_enabled=codecarbon_enabled,
+            codecarbon_output_dir=args.codecarbon_output_dir,
+            codecarbon_project_name=args.codecarbon_project_name,
+            wandb_run=wandb_run,
         )
-        if cc is not None:
-            stage_emissions.append(("Robustness evaluation", cc["emissions_kg"]))
 
         with open("rob_results_cifar100c.pkl", "wb") as f:
             pickle.dump(rob_results, f)

@@ -10,7 +10,7 @@ In this repo we have two-model cascade: a small CNN (MS) acts as a fast first-pa
 ## Project Structure
 
 ```
-Robustness_Model_Cascade/
+Robustness_Model_Cascade/ 
 ├── src/
 │   ├── models.py              # SmallCNN + ResNet-18 for CIFAR-10
 │   ├── models_cifar100.py      # SmallCNN + ResNet-18 for CIFAR-100

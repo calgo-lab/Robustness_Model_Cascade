@@ -13,7 +13,7 @@ In this repo we have two-model cascade: a small CNN (MS) acts as a fast first-pa
 Robustness_Model_Cascade/
 ├── src/
 │   ├── models.py              # SmallCNN + ResNet-18 for CIFAR-10
-│   ├── model_cifar100.py      # SmallCNN + ResNet-18 for CIFAR-100
+│   ├── models_cifar100.py      # SmallCNN + ResNet-18 for CIFAR-100
 │   ├── gatekeeper_loss.py     # Gatekeeper loss (alpha trade-off)
 │   ├── evaluate_cifar10.py    # Clean-set evaluation for CIFAR-10
 │   └── evaluate_cifar100.py   # Clean-set evaluation for CIFAR-100

@@ -1,7 +1,7 @@
 """
 evaluate_cifar100.py
 =====================
-Corrected evaluation script for the CIFAR-100 cascade system.
+ Evaluation script for the CIFAR-100 cascade system.
 
     casc_acc      — cascade accuracy at the operating alpha threshold
     gain_%        — % accuracy gain of cascade over standalone acc_s
@@ -38,6 +38,7 @@ import torchvision
 import torchvision.transforms as transforms
 
 from src.models_cifar100 import SmallCNN, get_resnet18
+from src.utils import sanitize_stage_name, set_deterministic_run
 
 try:
     import wandb
@@ -52,30 +53,6 @@ except ImportError:
 
 _GPU_POWER_PATTERN = re.compile(r"Total GPU Power\s*:\s*([0-9.]+)\s*W")
 log = logging.getLogger(__name__)
-
-
-# ─────────────────────────────────────────────────────────────────────────────
-# HELPERS
-# ─────────────────────────────────────────────────────────────────────────────
-
-def _sanitize_stage_name(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "stage"
-
-
-def _set_deterministic_run(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    if hasattr(torch.backends, "cudnn"):
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
-    try:
-        torch.use_deterministic_algorithms(True)
-    except Exception as exc:
-        # W3 FIX: log instead of silently swallowing
-        log.warning("torch.use_deterministic_algorithms(True) unavailable: %s", exc)
 
 
 class _CodeCarbonPowerCapture(logging.Handler):
@@ -133,6 +110,7 @@ def _stop_codecarbon_tracker(tracker, wandb_run, metric_prefix, output_path):
         return None
     emissions_kg = tracker.stop()
     metrics = _read_codecarbon_summary(output_path) or {}
+    metrics.setdefault("emissions_kg",        emissions_kg) 
     metrics.setdefault("Total CO2 (g)",      float(emissions_kg) * 1000.0)
     metrics.setdefault("Total Energy (kWh)", 0.0)
     metrics.setdefault("GPU Avg Power (W)",  0.0)
@@ -157,14 +135,14 @@ def _stop_codecarbon_tracker(tracker, wandb_run, metric_prefix, output_path):
         })
         for k, v in metrics.items():
             wandb_run.summary[
-                f"codecarbon/{metric_prefix}/{_sanitize_stage_name(k).lower()}"
+                f"codecarbon/{metric_prefix}/{sanitize_stage_name(k).lower()}"
             ] = float(v)
     return metrics
 
 
 def _run_tracked_stage(stage_name, enabled, output_dir, project_name,
                        wandb_run, stage_fn):
-    output_file = f"{_sanitize_stage_name(stage_name)}.csv"
+    output_file = f"{sanitize_stage_name(stage_name)}.csv"
     output_path = Path(output_dir) / output_file
     tracker = _start_codecarbon_tracker(enabled, output_dir, project_name, output_file)
     capture = _CodeCarbonPowerCapture()
@@ -573,7 +551,7 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.WARNING)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    _set_deterministic_run(args.seed)
+    set_deterministic_run(args.seed)
 
     wandb_run = None
     if not args.no_wandb and wandb is not None:

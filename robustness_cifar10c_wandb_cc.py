@@ -1,7 +1,6 @@
 import argparse
 import os
 import pickle
-from pathlib import Path
 from typing import Any, Optional
 
 import matplotlib.colors as mcolors
@@ -11,10 +10,12 @@ import torch
 import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
-from models import SmallCNN, get_resnet18
-from evaluate import (collect_confidence_scores,
-                      compute_distributional_overlap,
-                      compute_deferral_performance)
+from src.models import SmallCNN, get_resnet18
+from src.evaluate_cifar10 import (collect_confidence_scores,
+                                   compute_distributional_overlap,
+                                   compute_deferral_performance)
+
+from src.utils import log_wandb, parse_alpha_values, run_tracked_stage
 
 try:
     import wandb
@@ -45,47 +46,6 @@ CORRUPTIONS = [
 ]
 
 SEVERITIES = [1, 2, 3, 4, 5]
-
-
-def _parse_alpha_values(alpha_values: str) -> list[float]:
-    return [float(value.strip()) for value in alpha_values.split(",") if value.strip()]
-
-
-def _log_wandb(wandb_run: Any, data: dict[str, float], step: Optional[int] = None) -> None:
-    if wandb_run is not None:
-        wandb_run.log(data, step=step)
-
-
-def _start_codecarbon_tracker(enabled: bool,
-                              output_dir: str,
-                              project_name: str) -> Any:
-    if not enabled or EmissionsTracker is None:
-        return None
-
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    tracker = EmissionsTracker(
-        project_name=project_name,
-        output_dir=output_dir,
-        save_to_file=True,
-        save_to_api=False,
-        save_to_logger=False,
-    )
-    tracker.start()
-    return tracker
-
-
-def _stop_codecarbon_tracker(tracker: Any,
-                             wandb_run: Any,
-                             metric_prefix: str,
-                             step: Optional[int] = None) -> Optional[float]:
-    if tracker is None:
-        return None
-
-    emissions_kg = tracker.stop()
-    print(f"[{metric_prefix}] CodeCarbon emissions: {emissions_kg:.6f} kg CO2e")
-    if wandb_run is not None:
-        wandb_run.log({f"{metric_prefix}/emissions_kg": emissions_kg}, step=step)
-    return emissions_kg
 
 
 def _alpha_label(key: Any) -> str:
@@ -267,21 +227,6 @@ def _plot_stage_emissions(stage_emissions: list[tuple[str, float]],
             change = pct_changes[index]
             table.add_data(stage, float(emissions[index]), None if change is None else float(change))
         wandb_run.log({"robustness/stage_emissions_table": table})
-
-
-def _run_tracked_stage(stage_name: str,
-                       enabled: bool,
-                       output_dir: str,
-                       project_name: str,
-                       wandb_run: Any,
-                       fn: Any) -> tuple[Any, Optional[float]]:
-    tracker = _start_codecarbon_tracker(enabled, output_dir, f"{project_name}-{stage_name}")
-    result = None
-    try:
-        result = fn()
-    finally:
-        emissions = _stop_codecarbon_tracker(tracker, wandb_run, stage_name)
-    return result, emissions
 
 
 def plot_cascade_accuracy_gain(rob_results, alphas,
@@ -514,7 +459,7 @@ def run_robustness_evaluation(alphas, data_dir="./data/CIFAR-10-C",
     # Load ML once — shared across all evaluations
     model_l = get_resnet18(num_classes=num_classes).to(device)
     model_l.load_state_dict(
-        torch.load("model_l_pretrained.pth", map_location=device))
+        torch.load("models/model_l_pretrained.pth", map_location=device))
     model_l.eval()
 
     rob_results = {}
@@ -674,8 +619,8 @@ if __name__ == "__main__":
     args = parser.parse_args()
 
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    alphas = _parse_alpha_values(args.alphas)
-    tau_values = _parse_alpha_values(args.tau_values)
+    alphas = parse_alpha_values(args.alphas)
+    tau_values = parse_alpha_values(args.tau_values)
 
     wandb_run = None
     if not args.no_wandb and wandb is not None:
@@ -704,7 +649,7 @@ if __name__ == "__main__":
     stage_emissions: list[tuple[str, float]] = []
 
     try:
-        rob_results, emissions = _run_tracked_stage(
+        rob_results, cc = run_tracked_stage(
             "robustness_evaluation",
             codecarbon_enabled,
             args.codecarbon_output_dir,
@@ -712,8 +657,8 @@ if __name__ == "__main__":
             wandb_run,
             lambda: run_robustness_evaluation(alphas, data_dir=args.data_dir, device=device, tau_values=tau_values),
         )
-        if emissions is not None:
-            stage_emissions.append(("Robustness evaluation", emissions))
+        if cc is not None:
+            stage_emissions.append(("Robustness evaluation", cc["emissions_kg"]))
 
         with open("rob_results.pkl", "wb") as f:
             pickle.dump(rob_results, f)
@@ -723,7 +668,7 @@ if __name__ == "__main__":
 
         _log_robustness_summary(wandb_run, rob_results, alphas)
 
-        _, emissions = _run_tracked_stage(
+        _, cc = run_tracked_stage(
             "severity_plot",
             codecarbon_enabled,
             args.codecarbon_output_dir,
@@ -735,10 +680,10 @@ if __name__ == "__main__":
                 wandb_run=wandb_run,
             ),
         )
-        if emissions is not None:
-            stage_emissions.append(("Severity plot", emissions))
+        if cc is not None:
+            stage_emissions.append(("Severity plot", cc["emissions_kg"]))
 
-        _, emissions = _run_tracked_stage(
+        _, cc = run_tracked_stage(
             "baseline_heatmap",
             codecarbon_enabled,
             args.codecarbon_output_dir,
@@ -750,10 +695,10 @@ if __name__ == "__main__":
                 wandb_run=wandb_run,
             ),
         )
-        if emissions is not None:
-            stage_emissions.append(("Baseline heatmap", emissions))
+        if cc is not None:
+            stage_emissions.append(("Baseline heatmap", cc["emissions_kg"]))
 
-        _, emissions = _run_tracked_stage(
+        _, cc = run_tracked_stage(
             "alpha_heatmap",
             codecarbon_enabled,
             args.codecarbon_output_dir,
@@ -765,10 +710,10 @@ if __name__ == "__main__":
                 wandb_run=wandb_run,
             ),
         )
-        if emissions is not None:
-            stage_emissions.append((f"Alpha heatmap ({args.heatmap_alpha})", emissions))
+        if cc is not None:
+            stage_emissions.append((f"Alpha heatmap ({args.heatmap_alpha})", cc["emissions_kg"]))
 
-        _, emissions = _run_tracked_stage(
+        _, cc = run_tracked_stage(
             "cascade_accuracy_gain_plot",
             codecarbon_enabled,
             args.codecarbon_output_dir,
@@ -780,10 +725,10 @@ if __name__ == "__main__":
                 wandb_run=wandb_run,
             ),
         )
-        if emissions is not None:
-            stage_emissions.append(("Cascade accuracy gain plot", emissions))
+        if cc is not None:
+            stage_emissions.append(("Cascade accuracy gain plot", cc["emissions_kg"]))
 
-        _, emissions = _run_tracked_stage(
+        _, cc = run_tracked_stage(
             "tau_accuracy_plot",
             codecarbon_enabled,
             args.codecarbon_output_dir,
@@ -795,8 +740,8 @@ if __name__ == "__main__":
                 wandb_run=wandb_run,
             ),
         )
-        if emissions is not None:
-            stage_emissions.append(("Tau accuracy plot", emissions))
+        if cc is not None:
+            stage_emissions.append(("Tau accuracy plot", cc["emissions_kg"]))
 
         if stage_emissions:
             _plot_stage_emissions(

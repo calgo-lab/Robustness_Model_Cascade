@@ -35,6 +35,7 @@ import torchvision
 import torchvision.transforms as transforms
 
 from src.models import SmallCNN, get_resnet18
+from src.utils import sanitize_stage_name, set_deterministic_run
 
 try:
     import wandb
@@ -54,25 +55,6 @@ log = logging.getLogger(__name__)
 # ─────────────────────────────────────────────────────────────────────────────
 # HELPERS
 # ─────────────────────────────────────────────────────────────────────────────
-
-def _sanitize_stage_name(name: str) -> str:
-    return re.sub(r"[^A-Za-z0-9_.-]+", "_", name).strip("_") or "stage"
-
-
-def _set_deterministic_run(seed: int) -> None:
-    random.seed(seed)
-    np.random.seed(seed)
-    torch.manual_seed(seed)
-    if torch.cuda.is_available():
-        torch.cuda.manual_seed_all(seed)
-    if hasattr(torch.backends, "cudnn"):
-        torch.backends.cudnn.deterministic = True
-        torch.backends.cudnn.benchmark = False
-    try:
-        torch.use_deterministic_algorithms(True)
-    except Exception as exc:
-        log.warning("torch.use_deterministic_algorithms(True) unavailable: %s", exc)
-
 
 class _CodeCarbonPowerCapture(logging.Handler):
     def __init__(self) -> None:
@@ -129,6 +111,7 @@ def _stop_codecarbon_tracker(tracker, wandb_run, metric_prefix, output_path):
         return None
     emissions_kg = tracker.stop()
     metrics = _read_codecarbon_summary(output_path) or {}
+    metrics.setdefault("emissions_kg",        emissions_kg)
     metrics.setdefault("Total CO2 (g)",      float(emissions_kg) * 1000.0)
     metrics.setdefault("Total Energy (kWh)", 0.0)
     metrics.setdefault("GPU Avg Power (W)",  0.0)
@@ -153,14 +136,14 @@ def _stop_codecarbon_tracker(tracker, wandb_run, metric_prefix, output_path):
         })
         for k, v in metrics.items():
             wandb_run.summary[
-                f"codecarbon/{metric_prefix}/{_sanitize_stage_name(k).lower()}"
+                f"codecarbon/{metric_prefix}/{sanitize_stage_name(k).lower()}"
             ] = float(v)
     return metrics
 
 
 def _run_tracked_stage(stage_name, enabled, output_dir, project_name,
                        wandb_run, stage_fn):
-    output_file = f"{_sanitize_stage_name(stage_name)}.csv"
+    output_file = f"{sanitize_stage_name(stage_name)}.csv"
     output_path = Path(output_dir) / output_file
     tracker = _start_codecarbon_tracker(enabled, output_dir, project_name, output_file)
     capture = _CodeCarbonPowerCapture()
@@ -268,7 +251,7 @@ def compute_deferral_performance(model_s, precomputed_preds_l, precomputed_label
     Returns
     -------
     deferral_ratios  : np.ndarray (100,) sorted ascending
-    sorted_taus      : np.ndarray (100,) tau values paired with deferral_ratios  ← NEW
+    sorted_taus      : np.ndarray (100,) tau values paired with deferral_ratios 
     accs_real        : np.ndarray (100,)
     accs_rand        : np.ndarray (100,)
     accs_ideal       : np.ndarray (100,)
@@ -493,7 +476,7 @@ def evaluate_cascade_stage(model_l,
      s_d, acc_s, acc_l,
      correct_confs, incorrect_confs) = tracked_payload   # confs from same pass
 
-    # ── s_o: KDE — intentionally outside tracked scope ────
+    # ── s_o: KDE —  outside tracked scope ────
     s_o, dens_c, dens_i, grid = compute_distributional_overlap(
         correct_confs, incorrect_confs)
 
@@ -567,7 +550,7 @@ if __name__ == "__main__":
 
     logging.basicConfig(level=logging.WARNING)
     device = "cuda" if torch.cuda.is_available() else "cpu"
-    _set_deterministic_run(args.seed)
+    set_deterministic_run(args.seed)
 
     wandb_run = None
     if not args.no_wandb and wandb is not None:
@@ -609,8 +592,8 @@ if __name__ == "__main__":
                                   wandb_run=wandb_run),
     )
     stage_metrics_by_name["ML"] = ml_metrics
-    precomputed_preds_l  = ml_payload["preds_l"]   # reused by all cascade stages
-    precomputed_labels   = ml_payload["labels"]    # reused by all cascade stages
+    precomputed_preds_l  = ml_payload["preds_l"]   
+    precomputed_labels   = ml_payload["labels"]    
 
     # ── Baseline ──────────────────────────────────────────────────────────────
     ms_name, ms_results, ms_metrics = evaluate_cascade_stage(

@@ -1,8 +1,7 @@
 import argparse
 import os
 import pickle
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import numpy as np
 import torch
@@ -10,6 +9,7 @@ import torch.nn.functional as F
 from torch.utils.data import DataLoader, TensorDataset
 
 from src.models import SmallCNN, get_resnet18
+from src.utils import log_wandb, parse_alpha_values, start_codecarbon_tracker, stop_codecarbon_tracker
 
 try:
     import wandb
@@ -38,48 +38,6 @@ N_IMAGES = 10000
 
 def _parse_csv_values(raw_values: str) -> list[str]:
     return [value.strip() for value in raw_values.split(",") if value.strip()]
-
-
-def _parse_alpha_values(raw_values: str) -> list[float]:
-    return [float(value.strip()) for value in raw_values.split(",") if value.strip()]
-
-
-def _log_wandb(wandb_run: Any, data: dict[str, Any], step: Optional[int] = None) -> None:
-    if wandb_run is not None:
-        wandb_run.log(data, step=step)
-
-
-def _start_codecarbon_tracker(enabled: bool,
-                              output_dir: str,
-                              project_name: str) -> Any:
-    if not enabled or EmissionsTracker is None:
-        return None
-
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    tracker = EmissionsTracker(
-        project_name=project_name,
-        output_dir=output_dir,
-        save_to_file=True,
-        save_to_api=False,
-        save_to_logger=False,
-    )
-    tracker.start()
-    return tracker
-
-
-def _stop_codecarbon_tracker(tracker: Any,
-                             wandb_run: Any,
-                             metric_prefix: str,
-                             step: Optional[int] = None) -> Optional[float]:
-    if tracker is None:
-        return None
-
-    emissions_kg = tracker.stop()
-    print(f"[{metric_prefix}] CodeCarbon emissions: {emissions_kg:.6f} kg CO2e")
-    if wandb_run is not None:
-        wandb_run.log({f"{metric_prefix}/emissions_kg": emissions_kg}, step=step)
-        wandb_run.summary[f"{metric_prefix}/emissions_kg"] = float(emissions_kg)
-    return emissions_kg
 
 
 # ============================================================
@@ -358,7 +316,7 @@ def run_cifar10p_evaluation(
     # --------------------------------------------------------
     print("\n[INFO] Loading large model...")
     model_l = get_resnet18(num_classes=num_classes).to(device)
-    model_l.load_state_dict(torch.load("model_l_pretrained.pth", map_location=device))
+    model_l.load_state_dict(torch.load("models/model_l_pretrained.pth", map_location=device))
     model_l.eval()
     print("[INFO] Large model loaded.")
 
@@ -430,7 +388,7 @@ def run_cifar10p_evaluation(
 
             if wandb_run is not None:
                 log_prefix = f"cifar10p/{pert}/{label.replace('α=', 'alpha_').replace(' ', '_').lower()}"
-                _log_wandb(wandb_run, {
+                log_wandb(wandb_run, {
                     f"{log_prefix}/mfp_ms": mfp_ms,
                     f"{log_prefix}/mfp_cascade": mfp_cascade,
                     f"{log_prefix}/mean_deferral_flip": mean_dfr,
@@ -539,7 +497,7 @@ if __name__ == "__main__":
     args = _build_arg_parser().parse_args()
 
     device = get_device()
-    alphas = _parse_alpha_values(args.alphas)
+    alphas = parse_alpha_values(args.alphas)
     perturbations = _parse_csv_values(args.perturbations)
     data_dir = args.data_dir
     tau = args.tau
@@ -575,7 +533,7 @@ if __name__ == "__main__":
             )
 
     codecarbon_output_dir = args.codecarbon_output_dir or os.path.join(output_dir, "codecarbon")
-    tracker = _start_codecarbon_tracker(
+    tracker = start_codecarbon_tracker(
         enabled=args.codecarbon,
         output_dir=codecarbon_output_dir,
         project_name="cifar10p_robustness",
@@ -604,6 +562,6 @@ if __name__ == "__main__":
             wandb_run.summary["cifar10p/final_results_file"] = final_name
         print("[INFO] Done.")
     finally:
-        _stop_codecarbon_tracker(tracker, wandb_run, "cifar10p")
+        stop_codecarbon_tracker(tracker, wandb_run, "cifar10p")
         if wandb_run is not None:
             wandb.finish()

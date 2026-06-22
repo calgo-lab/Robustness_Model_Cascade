@@ -1,7 +1,6 @@
 import argparse
 import os
-from pathlib import Path
-from typing import Any, Optional
+from typing import Any
 
 import torch
 import torch.nn as nn
@@ -10,6 +9,7 @@ from torch.utils.data import DataLoader
 
 from src.models import SmallCNN, get_resnet18
 from src.gatekeeper_loss import GatekeeperLoss
+from src.utils import log_wandb, parse_alpha_values, start_codecarbon_tracker, stop_codecarbon_tracker
 
 try:
     import wandb
@@ -18,50 +18,13 @@ except ImportError:  # pragma: no cover - optional dependency
 
 try:
     from codecarbon import EmissionsTracker
-except ImportError:  # pragma: no cover - optional dependency
+except ImportError:  
     EmissionsTracker = None
 
 
 # ─────────────────────────────────────────────
 # STAGE 1a — Train MS (SmallCNN)
 # ─────────────────────────────────────────────
-
-def _log_wandb(wandb_run: Any, data: dict[str, float], step: Optional[int] = None) -> None:
-    if wandb_run is not None:
-        wandb_run.log(data, step=step)
-
-
-def _start_codecarbon_tracker(enabled: bool,
-                              output_dir: str,
-                              project_name: str) -> Any:
-    if not enabled or EmissionsTracker is None:
-        return None
-
-    Path(output_dir).mkdir(parents=True, exist_ok=True)
-    tracker = EmissionsTracker(
-        project_name=project_name,
-        output_dir=output_dir,
-        save_to_file=True,
-        save_to_api=False,
-        save_to_logger=False,
-    )
-    tracker.start()
-    return tracker
-
-
-def _stop_codecarbon_tracker(tracker: Any,
-                             wandb_run: Any,
-                             metric_prefix: str,
-                             step: Optional[int] = None) -> Optional[float]:
-    if tracker is None:
-        return None
-
-    emissions_kg = tracker.stop()
-    print(f"[{metric_prefix}] CodeCarbon emissions: {emissions_kg:.6f} kg CO2e")
-    if wandb_run is not None:
-        wandb_run.log({f"{metric_prefix}/emissions_kg": emissions_kg}, step=step)
-    return emissions_kg
-
 
 def train_small_model(model: nn.Module,
                       train_loader: DataLoader,
@@ -106,7 +69,7 @@ def train_small_model(model: nn.Module,
 
         scheduler.step()
         val_acc = evaluate(model, val_loader, device)
-        _log_wandb(wandb_run, {
+        log_wandb(wandb_run, {
             "ms/train_loss": train_loss / len(train_loader),
             "ms/train_acc": train_correct / train_total,
             "ms/val_acc": val_acc,
@@ -174,7 +137,7 @@ def train_large_model(model: nn.Module,
         # Print every 10 epochs to avoid too much output
         if (epoch + 1) % 10 == 0 or epoch == 0:
             val_acc = evaluate(model, val_loader, device)
-            _log_wandb(wandb_run, {
+            log_wandb(wandb_run, {
                 "ml/train_loss": train_loss / len(train_loader),
                 "ml/train_acc": train_correct / train_total,
                 "ml/val_acc": val_acc,
@@ -186,7 +149,7 @@ def train_large_model(model: nn.Module,
                   f"Train: {train_correct/train_total:.4f}  "
                   f"Val: {val_acc:.4f}")
         else:
-            _log_wandb(wandb_run, {
+            log_wandb(wandb_run, {
                 "ml/train_loss": train_loss / len(train_loader),
                 "ml/train_acc": train_correct / train_total,
                 "ml/lr": scheduler.get_last_lr()[0],
@@ -251,7 +214,7 @@ def finetune_gatekeeper(model_s: nn.Module,
 
         scheduler.step()
         val_acc = evaluate(model_s, val_loader, device)
-        _log_wandb(wandb_run, {
+        log_wandb(wandb_run, {
             "gk/alpha": alpha,
             "gk/train_loss": total_loss / len(train_loader),
             "gk/val_acc": val_acc,
@@ -288,11 +251,31 @@ def evaluate(model: nn.Module,
 # ENTRY POINT
 # ─────────────────────────────────────────────
 
-def _parse_alpha_values(value: str) -> list[float]:
-    return [float(item.strip()) for item in value.split(",") if item.strip()]
-
-
 def _build_arg_parser() -> argparse.ArgumentParser:
+    """
+    Build the CLI argument parser for the CIFAR-10 cascade training script.
+
+    Training config:
+        --data-root           Path to dataset directory (default: ./data)
+        --batch-size          Mini-batch size (default: 128)
+        --num-workers         DataLoader worker processes (default: 2)
+        --small-epochs        Epochs for Stage 1a SmallCNN training (default: 50)
+        --large-epochs        Epochs for Stage 1b ResNet-18 training (default: 100)
+        --fine-tune-epochs    Epochs per alpha for Stage 2 Gatekeeper fine-tuning (default: 30)
+        --alpha-values        Comma-separated Gatekeeper alpha sweep (default: 0.9,0.7,0.5,0.3,0.1)
+
+    Weights & Biases:
+        --wandb-project       W&B project name (env: WANDB_PROJECT)
+        --wandb-entity        W&B entity/team   (env: WANDB_ENTITY)
+        --wandb-name          Run display name  (env: WANDB_NAME)
+        --wandb-mode          online | offline | disabled (env: WANDB_MODE, default: online)
+        --no-wandb            Disable W&B logging entirely
+
+    CodeCarbon:
+        --codecarbon-output-dir     Directory for emissions CSV (default: codecarbon/)
+        --codecarbon-project-name   Label attached to the tracker run (default: Robustness_Cascade)
+        --no-codecarbon             Disable emissions tracking entirely
+    """
     parser = argparse.ArgumentParser(description="Train the cascade with optional Weights & Biases logging.")
     parser.add_argument("--data-root", default="./data")
     parser.add_argument("--batch-size", type=int, default=128)
@@ -336,6 +319,7 @@ if __name__ == "__main__":
                              (0.2023, 0.1994, 0.2010)),
     ])
 
+    # Data loading
     train_set = torchvision.datasets.CIFAR10(
         root=args.data_root, train=True, download=True, transform=transform_train)
     test_set = torchvision.datasets.CIFAR10(
@@ -361,7 +345,7 @@ if __name__ == "__main__":
                 "small_epochs": args.small_epochs,
                 "large_epochs": args.large_epochs,
                 "fine_tune_epochs": args.fine_tune_epochs,
-                "alpha_values": _parse_alpha_values(args.alpha_values),
+                "alpha_values": parse_alpha_values(args.alpha_values),
                 "model": "Robustness Cascade",
             },
         )
@@ -378,7 +362,7 @@ if __name__ == "__main__":
         # ── Stage 1a: Train MS (SmallCNN) ──
         # 
         print("\n=== Stage 1a: Training MS (SmallCNN) ===")
-        ms_tracker = _start_codecarbon_tracker(
+        ms_tracker = start_codecarbon_tracker(
             codecarbon_enabled,
             args.codecarbon_output_dir,
             f"{args.codecarbon_project_name}-ms",
@@ -387,10 +371,10 @@ if __name__ == "__main__":
         model_s = train_small_model(model_s, train_loader, val_loader,
                                     epochs=args.small_epochs, lr=1e-3,
                                     device=device, wandb_run=wandb_run)
-        ms_emissions = _stop_codecarbon_tracker(ms_tracker, wandb_run, "ms", step=args.small_epochs)
-        if ms_emissions is not None:
-            total_emissions_kg += ms_emissions
-        torch.save(model_s.state_dict(), "model_s_pretrained.pth")
+        ms_cc = stop_codecarbon_tracker(ms_tracker, wandb_run, "ms", step=args.small_epochs)
+        if ms_cc is not None:
+            total_emissions_kg += ms_cc["emissions_kg"]
+        torch.save(model_s.state_dict(), "models/model_s_pretrained.pth")
         print("Saved → model_s_pretrained.pth")
         if wandb_run is not None:
             wandb_run.save("model_s_pretrained.pth")
@@ -398,7 +382,7 @@ if __name__ == "__main__":
         # ── Stage 1b: Train ML (ResNet-18) ──
         # 
         print("\n=== Stage 1b: Training ML (ResNet-18) ===")
-        ml_tracker = _start_codecarbon_tracker(
+        ml_tracker = start_codecarbon_tracker(
             codecarbon_enabled,
             args.codecarbon_output_dir,
             f"{args.codecarbon_project_name}-ml",
@@ -407,26 +391,26 @@ if __name__ == "__main__":
         model_l = train_large_model(model_l, train_loader, val_loader,
                                     epochs=args.large_epochs, lr=0.1,
                                     device=device, wandb_run=wandb_run)
-        ml_emissions = _stop_codecarbon_tracker(ml_tracker, wandb_run, "ml", step=args.large_epochs)
-        if ml_emissions is not None:
-            total_emissions_kg += ml_emissions
-        torch.save(model_l.state_dict(), "model_l_pretrained.pth")
+        ml_cc = stop_codecarbon_tracker(ml_tracker, wandb_run, "ml", step=args.large_epochs)
+        if ml_cc is not None:
+            total_emissions_kg += ml_cc["emissions_kg"]
+        torch.save(model_l.state_dict(), "models/model_l_pretrained.pth")
         print("Saved → model_l_pretrained.pth")
         if wandb_run is not None:
             wandb_run.save("model_l_pretrained.pth")
 
         # ── Stage 2: Fine-tune MS with Gatekeeper loss ──
         print("\n=== Stage 2: Gatekeeper Fine-tuning ===")
-        for alpha in _parse_alpha_values(args.alpha_values):
+        for alpha in parse_alpha_values(args.alpha_values):
             # Always reload fresh Stage 1 MS — each alpha starts from same baseline
-            gk_tracker = _start_codecarbon_tracker(
+            gk_tracker = start_codecarbon_tracker(
                 codecarbon_enabled,
                 args.codecarbon_output_dir,
                 f"{args.codecarbon_project_name}-gk-alpha{alpha}",
             )
             model_s_ft = SmallCNN(num_classes=10)
             model_s_ft.load_state_dict(
-                torch.load("model_s_pretrained.pth", map_location=device))
+                torch.load("models/model_s_pretrained.pth", map_location=device))
 
             model_s_ft = finetune_gatekeeper(
                 model_s_ft, train_loader, val_loader,
@@ -434,14 +418,15 @@ if __name__ == "__main__":
                 epochs=args.fine_tune_epochs, lr=3e-4,
                 device=device, wandb_run=wandb_run
             )
-            checkpoint_name = f"model_s_gk_alpha{alpha}.pth"
+            
+            checkpoint_name = os.path.join("models", f"model_s_gk_alpha{alpha}.pth")
             torch.save(model_s_ft.state_dict(), checkpoint_name)
             print(f"Saved → {checkpoint_name}")
             if wandb_run is not None:
                 wandb_run.save(checkpoint_name)
-            gk_emissions = _stop_codecarbon_tracker(gk_tracker, wandb_run, f"gk/alpha_{alpha}", step=args.fine_tune_epochs)
-            if gk_emissions is not None:
-                total_emissions_kg += gk_emissions
+            gk_cc = stop_codecarbon_tracker(gk_tracker, wandb_run, f"gk/alpha_{alpha}", step=args.fine_tune_epochs)
+            if gk_cc is not None:
+                total_emissions_kg += gk_cc["emissions_kg"]
 
         if wandb_run is not None and codecarbon_enabled:
             wandb_run.summary["codecarbon/total_emissions_kg"] = total_emissions_kg

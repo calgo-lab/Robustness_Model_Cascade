@@ -73,7 +73,10 @@ def get_resnet18(num_classes: int = 100, pretrained: bool = False) -> nn.Module:
     return model
     '''
     # Updated from None to  weights=models.ResNet18_Weights.DEFAULT
-    model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+    # model = models.resnet18(weights=models.ResNet18_Weights.DEFAULT)
+    weights = models.ResNet18_Weights.DEFAULT if pretrained else None
+    model = models.resnet18(weights=weights)
+
     ## Updated
     model.conv1 = nn.Conv2d(3, 64, kernel_size=3, stride=1, padding=1, bias=False)
     model.maxpool = nn.Identity()

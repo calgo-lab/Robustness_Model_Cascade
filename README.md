@@ -28,7 +28,6 @@ Robustness_Model_Cascade/
 ## Data
 Clean Data can be downloaded from 
 - CIFAR- 10 and CIFAR-100 https://zenodo.org/records/10089977
----
 
 <!-- ## Setup
 
